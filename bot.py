@@ -92,6 +92,9 @@ def enter(plan: list[tuple[str, float]], start_n: int = 1) -> int:
 def place_limit(symbol: str, limit_price: float, notional: float, n: int) -> dict:
     """One resting dip-buy rung: qty derived from notional at the limit."""
     qty = notional / limit_price
+    # predicted.gg rejects prices off its tick (BTC-USD steps by 0.1);
+    # one decimal is on-tick for every instrument in this race.
+    limit_price = round(limit_price, 1)
     body = {
         "client_order_id": f"mf1.{COMMIT8}.{n}",
         "symbol": symbol,
