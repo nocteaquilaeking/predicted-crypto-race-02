@@ -26,12 +26,19 @@ import subprocess
 import sys
 import time
 
-API = "https://predicted.gg"
+API = "https://api.predicted.gg"
 COMMIT8 = os.environ.get("RACE_COMMIT8", "")
 KEY = os.environ.get("CT_API_KEY", "")
 ASSET_CLASS = os.environ.get("ASSET_CLASS", "crypto")
 DEPLOY_FRAC = float(os.environ.get("DEPLOY_FRAC", "0.30"))
 TRANCHES = int(os.environ.get("TRANCHES", "12"))
+# Revision (Selat Momentum): after the market tranches, rest a dip-buy
+# ladder of small limit orders well below the touch. In a 24h window a
+# sharp flush is the main left-tail risk for gamma=10; resting bids at
+# deep discounts only fill in that flush, at prices that repair the
+# average entry instead of chasing momentum into the drawdown.
+LADDER_DISCOUNTS = (0.18, 0.26, 0.34, 0.42, 0.50, 0.58, 0.66, 0.74)
+LADDER_NOTIONAL = float(os.environ.get("LADDER_NOTIONAL", "25"))
 
 
 def api(method: str, path: str, body: dict | None = None) -> dict:
@@ -82,6 +89,43 @@ def enter(plan: list[tuple[str, float]], start_n: int = 1) -> int:
     return n
 
 
+def place_limit(symbol: str, limit_price: float, notional: float, n: int) -> dict:
+    """One resting dip-buy rung: qty derived from notional at the limit."""
+    qty = notional / limit_price
+    body = {
+        "client_order_id": f"mf1.{COMMIT8}.{n}",
+        "symbol": symbol,
+        "asset_class": ASSET_CLASS,
+        "side": "buy",
+        "type": "limit",
+        "qty": f"{qty:.8f}",
+        "limit_price": f"{limit_price:.2f}",
+        "time_in_force": "gtc",
+    }
+    if ASSET_CLASS == "stock":
+        body["extended_hours"] = True
+    return api("POST", "/v1/orders", body)
+
+
+def enter_ladder(refs: dict[str, float], start_n: int) -> int:
+    """Rest LADDER_DISCOUNTS rungs under each reference price.
+
+    Rungs are tiny (LADDER_NOTIONAL each) so even a full ladder fill adds
+    little exposure, while the deep rungs only execute in a capitulation
+    that would otherwise dominate the gamma=10 score.
+    """
+    n = start_n
+    for symbol, ref in refs.items():
+        for discount in LADDER_DISCOUNTS:
+            result = place_limit(symbol, ref * (1 - discount),
+                                 LADDER_NOTIONAL, n)
+            order = result.get("order", result)
+            print(n, symbol, "ladder", discount, order.get("status"))
+            n += 1
+            time.sleep(1)
+    return n
+
+
 if __name__ == "__main__":
     if not KEY or len(COMMIT8) != 8:
         print("set CT_API_KEY and RACE_COMMIT8", file=sys.stderr)
@@ -90,4 +134,7 @@ if __name__ == "__main__":
     equity = account_equity()
     budget = equity * DEPLOY_FRAC
     print(f"equity {equity:.2f} budget {budget:.2f}")
-    enter([(sym, budget * w) for sym, w in plan])
+    next_n = enter([(sym, budget * w) for sym, w in plan])
+    refs = json.loads(os.environ.get("REF_JSON", "{}"))
+    if refs:
+        enter_ladder(refs, next_n)
